@@ -835,9 +835,9 @@ static void airoha_xpon_an7583_prearm_serdes(struct airoha_xpon *xpon)
 	/* 5.4 post-fiber_plug_reset writes (0x53210 / 0x53228):
 	 * BF_SET(0x1fa8e210,16,0,0) clears the calibration bits,
 	 * BF_SET(0x1fa8e344,31,0,0x01000000) sets lane config. */
-	v = readl(pcs + 0x0210);
-	v &= ~0x0001ffff;
-	writel(v, pcs + 0x0210);
+	u32 post = readl(pcs + 0x0210);
+	post &= ~0x0001ffff;
+	writel(post, pcs + 0x0210);
 	writel(0x01000000, pcs + 0x0344);
 	iounmap(pcs);
 	dev_info(xpon->dev, "AN7583 5.4 SerDes/PMA prearm v5 applied (%zu ops)\n",
