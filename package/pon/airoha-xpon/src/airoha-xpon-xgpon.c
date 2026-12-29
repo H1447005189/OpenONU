@@ -814,6 +814,10 @@ static void airoha_xpon_an7583_prearm_serdes(struct airoha_xpon *xpon)
 		dev_err(xpon->dev, "AN7583 PMA prearm: ioremap failed\n");
 		return;
 	}
+	/* 0x1fa8e414 bit16 is never written by the 247-op calibration table,
+	 * but 5.4 O5 golden state has 0x00010000 (AN7583_Set_PMA_XPON_Mode_1
+	 * 0x4bd70 and xpon_init+0x4e8/0x504). Apply it before the core. */
+	writel(readl(pcs + 0x0414) | 0x00010004, pcs + 0x0414);
 	for (i = 0; i < ARRAY_SIZE(an7583_prearm_54_v3_msleep); i++) {
 		const struct an7583_prearm_op *op = &an7583_prearm_54_v3_msleep[i];
 		if (op->delay) {
@@ -835,12 +839,20 @@ static void airoha_xpon_an7583_prearm_serdes(struct airoha_xpon *xpon)
 	/* 5.4 post-fiber_plug_reset writes (0x53210 / 0x53228):
 	 * BF_SET(0x1fa8e210,16,0,0) clears the calibration bits,
 	 * BF_SET(0x1fa8e344,31,0,0x01000000) sets lane config. */
-	u32 post = readl(pcs + 0x0210);
-	post &= ~0x0001ffff;
+	u32 post = (readl(pcs + 0x0210) & ~0x0001ffff) | 0x00010105;
 	writel(post, pcs + 0x0210);
 	writel(0x01000000, pcs + 0x0344);
+	/* 5.4 XFI_PON_PCS_Reset_Release(0x11) (0x54378..0x54408):
+	 * BF_SET(0x1fa8e460, bits 7,8,9,10,11,16,17 = 1). The 247-op core
+	 * ends with 0x460 cleared to 0 (0x50ff4..0x5106c) and 5.4 O5 golden
+	 * state has bits[6:0]=0x7f; restore both after the reset release. */
+	{
+		u32 v = readl(pcs + 0x0460);
+		v |= 0x00030fff;
+		writel(v, pcs + 0x0460);
+	}
 	iounmap(pcs);
-	dev_info(xpon->dev, "AN7583 5.4 SerDes/PMA prearm v6 applied (%zu ops)\n",
+	dev_info(xpon->dev, "AN7583 5.4 SerDes/PMA prearm v8 applied (%zu ops)\n",
 		 ARRAY_SIZE(an7583_prearm_54_v3_msleep));
 }
 
