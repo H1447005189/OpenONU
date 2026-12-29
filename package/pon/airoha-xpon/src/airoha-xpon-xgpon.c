@@ -840,7 +840,7 @@ static void airoha_xpon_an7583_prearm_serdes(struct airoha_xpon *xpon)
 	writel(post, pcs + 0x0210);
 	writel(0x01000000, pcs + 0x0344);
 	iounmap(pcs);
-	dev_info(xpon->dev, "AN7583 5.4 SerDes/PMA prearm v5 applied (%zu ops)\n",
+	dev_info(xpon->dev, "AN7583 5.4 SerDes/PMA prearm v6 applied (%zu ops)\n",
 		 ARRAY_SIZE(an7583_prearm_54_v3_msleep));
 }
 
@@ -877,13 +877,12 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 	}
 	if (ret)
 		return ret;
-	if (!retrain) {
-		/* Must run AFTER airoha_pcs_pon_config_rx(): its full
-		 * SerDes analog init otherwise overwrites the 5.4
-		 * calibration (verified on V3 hardware probe). */
-		airoha_xpon_an7583_prearm_serdes(xpon);
-		msleep(350);
-	}
+	/* Must run AFTER config_rx()/retrain_rx(): their SerDes init
+	 * otherwise overwrites the 5.4 calibration (V3/V4 hardware).
+	 * Recovery calls start_rx() with retrain=true; skipping prearm
+	 * there wiped 9/11 regs back to the dark state (V4/V5 probe). */
+	airoha_xpon_an7583_prearm_serdes(xpon);
+	msleep(350);
 	xpon->lifecycle = AIROHA_XPON_PMA_CONFIGURED;
 
 	if (retrain) {
@@ -902,6 +901,19 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 	xpon->rx_active = true;
 	xpon->stats.rx_start_count++;
 	xpon->no_sync_since = jiffies;
+	/* Stock 5.4 pre-TX-arm pon-phy side: RX_SD_CTRL=1, RX_SYNC_CTRL mode 4
+	 * (0x30202) and 0x0a84|=0x32. 7.4 enable_digital_rx() selects mode 1
+	 * (0x00030102); re-apply the 5.4 golden field after digital RX enable. */
+	{
+		u32 rx_sd = airoha_pon_phy_read(xpon, 0x093c);
+		u32 rx_sync = airoha_pon_phy_read(xpon, AIROHA_XGPON_PHY_RX_SYNC_CTRL);
+		u32 rx_amp = airoha_pon_phy_read(xpon, 0x0a84);
+		airoha_pon_phy_write(xpon, 0x093c, rx_sd | 0x00000001);
+		airoha_pon_phy_write(xpon, AIROHA_XGPON_PHY_RX_SYNC_CTRL,
+		                     (rx_sync & ~0x00000700) |
+		                             AIROHA_XGPON_PHY_RX_ENABLE | 0x00000200);
+		airoha_pon_phy_write(xpon, 0x0a84, rx_amp | 0x32);
+	}
 
 	onu_id = airoha_xgpon_read(xpon, AIROHA_XGPON_ONU_ID);
 	dev_info(
