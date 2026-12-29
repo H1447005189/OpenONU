@@ -840,8 +840,49 @@ static void airoha_xpon_an7583_prearm_serdes(struct airoha_xpon *xpon)
 	writel(post, pcs + 0x0210);
 	writel(0x01000000, pcs + 0x0344);
 	iounmap(pcs);
-	dev_info(xpon->dev, "AN7583 5.4 SerDes/PMA prearm v6 applied (%zu ops)\n",
+	dev_info(xpon->dev, "AN7583 5.4 SerDes/PMA prearm v7 applied (%zu ops)\n",
 		 ARRAY_SIZE(an7583_prearm_54_v3_msleep));
+}
+
+/* Bounded diagnostic watchdog for the AN7583 TX-PLL dark state.
+ * If the 231-write 5.4 calibration is later overwritten by MAC/PLOAM
+ * activity, replay it up to 3 times while the PLL remains unlocked.
+ * Inert on healthy hardware (bit16 set on the first check).
+ */
+static void airoha_xpon_an7583_dark_rearm(struct work_struct *work);
+static DECLARE_DELAYED_WORK(an7583_dark_rearm_work,
+	                            airoha_xpon_an7583_dark_rearm);
+static struct airoha_xpon *an7583_dark_rearm_xpon;
+static unsigned int an7583_dark_rearm_tries;
+
+static void airoha_xpon_an7583_dark_rearm(struct work_struct *work)
+{
+	struct airoha_xpon *xpon = an7583_dark_rearm_xpon;
+	u32 pll;
+
+	if (!xpon || !READ_ONCE(xpon->rx_active))
+		return;
+	pll = airoha_pon_phy_read(xpon, 0x0420);
+	if (pll & 0x00010000) {
+		dev_info(xpon->dev,
+			 "AN7583 TX PLL locked (0x%08x), dark rearm idle\n", pll);
+		return;
+	}
+	if (an7583_dark_rearm_tries >= 3) {
+		dev_warn(xpon->dev,
+			 "AN7583 TX PLL still dark (0x%08x) after 3 replays\n", pll);
+		return;
+	}
+	an7583_dark_rearm_tries++;
+	dev_info(xpon->dev,
+		 "AN7583 dark rearm %u/3: TX_PLL=0x%08x, replaying prearm\n",
+		 an7583_dark_rearm_tries, pll);
+	airoha_xpon_an7583_prearm_serdes(xpon);
+	msleep(350);
+	dev_info(xpon->dev, "AN7583 dark rearm %u: TX_PLL after=0x%08x\n",
+		 an7583_dark_rearm_tries, airoha_pon_phy_read(xpon, 0x0420));
+	mod_delayed_work(system_wq, &an7583_dark_rearm_work,
+	                 msecs_to_jiffies(5000));
 }
 
 int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
@@ -915,6 +956,10 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 		airoha_pon_phy_write(xpon, 0x0a84, rx_amp | 0x32);
 	}
 
+	an7583_dark_rearm_xpon = xpon;
+	an7583_dark_rearm_tries = 0;
+	mod_delayed_work(system_wq, &an7583_dark_rearm_work,
+	                 msecs_to_jiffies(6000));
 	onu_id = airoha_xgpon_read(xpon, AIROHA_XGPON_ONU_ID);
 	dev_info(
 		xpon->dev,
